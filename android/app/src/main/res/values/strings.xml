@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Rich Music</string>
+    <string name="downloading">Downloading…</string>
+    <string name="download_failed">Download failed</string>
+</resources>
