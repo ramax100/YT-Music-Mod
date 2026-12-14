@@ -31,6 +31,32 @@ public class MainActivity extends AppCompatActivity {
     private static final int DOWNLOAD_PERMISSION_REQUEST = 100;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 101;
 
+    /**
+     * In Android WebView a cross-origin iframe (the hidden YouTube player) is
+     * composited in its own layer and can swallow touches even though the page
+     * sets pointer-events:none on its wrapper. While music plays, taps over the
+     * player region stop reaching the bottom nav. This moves the hidden player
+     * fully offscreen and forces pointer-events:none on the iframe itself.
+     * The player is created asynchronously and may be rebuilt, so we re-apply
+     * it with a MutationObserver plus a short interval.
+     */
+    private static final String TOUCH_FIX_JS =
+            "(function(){"
+            + "if(window.__rmTouchFix)return;window.__rmTouchFix=1;"
+            + "var css='#yt-holder{left:-10000px!important;top:-10000px!important;"
+            + "pointer-events:none!important;}"
+            + "#yt-holder iframe,#yt-player{pointer-events:none!important;}';"
+            + "var s=document.createElement('style');s.textContent=css;"
+            + "document.head.appendChild(s);"
+            + "function fix(){var h=document.getElementById('yt-holder');if(h){"
+            + "h.style.left='-10000px';h.style.top='-10000px';"
+            + "h.style.pointerEvents='none';"
+            + "var f=h.querySelector('iframe');if(f)f.style.pointerEvents='none';}}"
+            + "fix();setInterval(fix,1000);"
+            + "try{new MutationObserver(fix).observe(document.body,"
+            + "{childList:true,subtree:true});}catch(e){}"
+            + "})();";
+
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private PendingDownload pendingDownload;
@@ -82,6 +108,9 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 swipeRefresh.setRefreshing(false);
+                if (isAppUrl(Uri.parse(url))) {
+                    view.evaluateJavascript(TOUCH_FIX_JS, null);
+                }
             }
         });
 
