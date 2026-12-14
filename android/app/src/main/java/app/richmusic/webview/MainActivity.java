@@ -1,14 +1,14 @@
 package app.richmusic.webview;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
 import android.content.Context;
-import android.graphics.Bitmap;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.URLUtil;
@@ -27,9 +27,12 @@ public class MainActivity extends AppCompatActivity {
 
     /** The site the app wraps. */
     private static final String START_URL = "https://richmusic.vercel.app";
+    private static final String APP_HOST = "richmusic.vercel.app";
+    private static final int DOWNLOAD_PERMISSION_REQUEST = 100;
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
+    private PendingDownload pendingDownload;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -44,7 +47,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false); // allow autoplay
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setSupportZoom(false);
@@ -53,7 +56,6 @@ public class MainActivity extends AppCompatActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(false);
-        settings.setMediaPlaybackRequiresUserGesture(false);
 
         // Keep cookies / local data between launches so the user's library sticks.
         CookieManager.getInstance().setAcceptCookie(true);
@@ -63,18 +65,17 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                String host = uri.getHost();
-                // Keep our own site inside the WebView; open everything else
-                // (YouTube, Telegram, share links...) in the real browser/app.
-                if (host != null && (host.endsWith("richmusic.vercel.app"))) {
+                if (isAppUrl(uri)) {
                     return false;
                 }
+
+                // External top-level links open in the matching browser or app.
                 try {
                     startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, uri));
-                } catch (Exception e) {
+                    return true;
+                } catch (Exception ignored) {
                     return false;
                 }
-                return true;
             }
 
             @Override
@@ -84,32 +85,17 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebChromeClient(new WebChromeClient());
-
-        // Hand MP3 downloads to the system DownloadManager.
-        webView.setDownloadListener(new DownloadListener() {
-            @Override
-            public void onDownloadStart(String url, String userAgent, String contentDisposition,
-                                        String mimetype, long contentLength) {
-                try {
-                    DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-                    request.setMimeType(mimetype);
-                    String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                    request.addRequestHeader("User-Agent", userAgent);
-                    request.setNotificationVisibility(
-                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                    request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, fileName);
-                    request.allowScanningByMediaScanner();
-                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                    if (dm != null) {
-                        dm.enqueue(request);
-                        Toast.makeText(getApplicationContext(),
-                                getString(R.string.downloading), Toast.LENGTH_SHORT).show();
-                    }
-                } catch (Exception e) {
-                    Toast.makeText(getApplicationContext(),
-                            getString(R.string.download_failed), Toast.LENGTH_SHORT).show();
-                }
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            PendingDownload download = new PendingDownload(url, userAgent, contentDisposition, mimetype);
+            if (needsLegacyStoragePermission()) {
+                pendingDownload = download;
+                requestPermissions(
+                        new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                        DOWNLOAD_PERMISSION_REQUEST
+                );
+                return;
             }
+            enqueueDownload(download);
         });
 
         // Pull-to-refresh reloads the page.
@@ -132,6 +118,60 @@ public class MainActivity extends AppCompatActivity {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(START_URL);
+        }
+    }
+
+    private boolean isAppUrl(Uri uri) {
+        return "https".equalsIgnoreCase(uri.getScheme()) && APP_HOST.equalsIgnoreCase(uri.getHost());
+    }
+
+    private boolean needsLegacyStoragePermission() {
+        return Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void enqueueDownload(PendingDownload download) {
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(download.url));
+            request.setMimeType(download.mimeType);
+            request.addRequestHeader("User-Agent", download.userAgent);
+            request.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_MUSIC,
+                    URLUtil.guessFileName(download.url, download.contentDisposition, download.mimeType)
+            );
+            request.allowScanningByMediaScanner();
+
+            DownloadManager manager =
+                    (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (manager == null) {
+                throw new IllegalStateException("Download service is unavailable");
+            }
+            manager.enqueue(request);
+            Toast.makeText(this, R.string.downloading, Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {
+            Toast.makeText(this, R.string.download_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != DOWNLOAD_PERMISSION_REQUEST) {
+            return;
+        }
+
+        PendingDownload download = pendingDownload;
+        pendingDownload = null;
+        if (download != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            enqueueDownload(download);
+        } else {
+            Toast.makeText(this, R.string.download_permission_denied, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -159,5 +199,19 @@ public class MainActivity extends AppCompatActivity {
             webView.destroy();
         }
         super.onDestroy();
+    }
+
+    private static final class PendingDownload {
+        final String url;
+        final String userAgent;
+        final String contentDisposition;
+        final String mimeType;
+
+        PendingDownload(String url, String userAgent, String contentDisposition, String mimeType) {
+            this.url = url;
+            this.userAgent = userAgent;
+            this.contentDisposition = contentDisposition;
+            this.mimeType = mimeType;
+        }
     }
 }
