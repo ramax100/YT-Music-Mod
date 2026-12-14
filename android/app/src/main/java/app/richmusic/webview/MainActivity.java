@@ -179,6 +179,12 @@ public class MainActivity extends AppCompatActivity {
         // Bridge for background-playback state reporting.
         webView.addJavascriptInterface(new PlaybackBridge(), "RichMusic");
 
+        // WebView timers are global: pauseTimers() halts ALL JS, timers and
+        // media across the WebView, and Android pauses them when the activity
+        // stops. Keep them running so background audio and the retry loop live
+        // on while the screen is off.
+        webView.resumeTimers();
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -272,6 +278,9 @@ public class MainActivity extends AppCompatActivity {
         if (!hasPlayer) {
             stopPlaybackService();
             return;
+        }
+        if (playing && webView != null) {
+            webView.resumeTimers(); // safeguard: keep media alive in background
         }
         Intent intent = new Intent(this, PlaybackService.class)
                 .setAction(PlaybackService.ACTION_UPDATE)
@@ -379,13 +388,28 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        // Keep audio playing in the background instead of calling webView.onPause().
+        // Keep audio playing in the background: do NOT call webView.onPause()
+        // or webView.pauseTimers() — either would stop JS and media execution.
+        if (webView != null) {
+            webView.resumeTimers();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Android pauses WebView timers when the activity stops; undo it so the
+        // YouTube iframe keeps decoding audio while backgrounded.
+        if (webView != null) {
+            webView.resumeTimers();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         webView.onResume();
+        webView.resumeTimers();
     }
 
     @Override
