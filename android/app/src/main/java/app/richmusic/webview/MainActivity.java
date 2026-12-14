@@ -86,10 +86,18 @@ public class MainActivity extends AppCompatActivity {
             + "e.stopImmediatePropagation();},true);"
             + "document.addEventListener(ev,function(e){"
             + "e.stopImmediatePropagation();},true);});"
-            // 2. report state to Android
+            // helper: is the YouTube player actually playing (state 1)?
+            + "function ytPlaying(){try{return window.Player&&Player.yt"
+            + "&&Player.yt.getPlayerState&&Player.yt.getPlayerState()===1;}"
+            + "catch(e){return false;}}"
+            // 2. report state to Android. Report the user's *intent* (wantPlay)
+            //    when available, so the notification shows Play even during a
+            //    brief background re-buffer.
             + "function state(){try{"
-            + "var playing=document.body.classList.contains('has-player')"
+            + "var want=window.Player?!!Player.wantPlay:null;"
+            + "var cls=document.body.classList.contains('has-player')"
             + "&&!document.body.classList.contains('paused');"
+            + "var playing=(want===null)?cls:(want||ytPlaying());"
             + "var t='',a='';"
             + "if(navigator.mediaSession&&navigator.mediaSession.metadata){"
             + "t=navigator.mediaSession.metadata.title||'';"
@@ -99,10 +107,40 @@ public class MainActivity extends AppCompatActivity {
             + "RichMusic.onPlaybackState(t,a,playing,hasPlayer);"
             + "}catch(e){}}"
             + "setInterval(state,1000);state();"
-            // 3. transport commands from the notification
+            // 3. background keep-alive: the web app only retries a refused
+            //    background play when its floating widget is open. In the
+            //    WebView wrapper we run our own retry whenever the user wants
+            //    playback but the YouTube iframe has stalled.
+            + "setInterval(function(){try{"
+            + "if(window.Player&&Player.wantPlay&&Player.yt&&Player.ready"
+            + "&&!ytPlaying()){Player.yt.playVideo();}"
+            + "}catch(e){}},1000);"
+            // 4. transport commands from the notification. Drive the web
+            //    player's intent-aware functions directly (not a button click),
+            //    then retry play briefly so a background-refused play catches.
             + "window.__rmTransport=function(cmd){try{"
-            + "var id=cmd==='next'?'mini-next':cmd==='prev'?'mini-prev':'mini-play';"
-            + "var b=document.getElementById(id);if(b)b.click();"
+            + "if(cmd==='next'){"
+            + "if(window.nextTrack)nextTrack(false);"
+            + "else{var n=document.getElementById('mini-next');if(n)n.click();}"
+            + "return;}"
+            + "if(cmd==='prev'){"
+            + "if(window.prevTrack)prevTrack();"
+            + "else{var p=document.getElementById('mini-prev');if(p)p.click();}"
+            + "return;}"
+            // play/pause toggle based on real player state
+            + "if(ytPlaying()){"
+            + "if(window.userPause)userPause();"
+            + "else if(window.Player&&Player.yt)Player.yt.pauseVideo();"
+            + "}else{"
+            + "if(window.userPlay)userPlay();"
+            + "else if(window.togglePlay)togglePlay();"
+            + "else{var b=document.getElementById('mini-play');if(b)b.click();}"
+            // nudge a few times in case the first play is refused
+            + "var n=0,iv=setInterval(function(){"
+            + "if(n++>6||ytPlaying()){clearInterval(iv);return;}"
+            + "try{if(window.Player&&Player.yt)Player.yt.playVideo();}catch(e){}"
+            + "},400);"
+            + "}"
             + "}catch(e){}};"
             + "})();";
 
