@@ -29,6 +29,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String START_URL = "https://richmusic.vercel.app";
     private static final String APP_HOST = "richmusic.vercel.app";
     private static final int DOWNLOAD_PERMISSION_REQUEST = 100;
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 101;
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
@@ -118,6 +119,19 @@ public class MainActivity extends AppCompatActivity {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(START_URL);
+        }
+
+        requestNotificationPermissionIfNeeded();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    NOTIFICATION_PERMISSION_REQUEST
+            );
         }
     }
 

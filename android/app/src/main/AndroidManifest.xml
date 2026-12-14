@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Show download/media notifications on Android 13+. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Needed so the WebView can save downloaded MP3 files on older devices. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
