@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -11,6 +12,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -21,6 +23,7 @@ import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 public class MainActivity extends AppCompatActivity {
@@ -57,9 +60,56 @@ public class MainActivity extends AppCompatActivity {
             + "{childList:true,subtree:true});}catch(e){}"
             + "})();";
 
+    /**
+     * Background-playback bridge. Two parts:
+     *   1. Suppress the page-hidden signals (visibilitychange / blur / pagehide)
+     *      so the YouTube iframe does not auto-pause when the WebView is not
+     *      visible, and keep document.visibilityState reporting "visible".
+     *   2. Poll the web player's state (document.body classes + mediaSession
+     *      metadata) and report title/artist/playing to Android via the
+     *      RichMusic bridge, so the foreground service can show a media
+     *      notification and keep the process alive.
+     * Transport commands coming back from the notification click the existing
+     * in-app buttons (#mini-play / #mini-next / #mini-prev), reusing the app's
+     * own intent-aware playback path.
+     */
+    private static final String BACKGROUND_JS =
+            "(function(){"
+            + "if(window.__rmBg)return;window.__rmBg=1;"
+            // 1. keep the page looking visible to the YouTube player
+            + "try{Object.defineProperty(document,'visibilityState',"
+            + "{get:function(){return 'visible';},configurable:true});"
+            + "Object.defineProperty(document,'hidden',"
+            + "{get:function(){return false;},configurable:true});}catch(e){}"
+            + "['visibilitychange','webkitvisibilitychange','blur','pagehide','freeze']"
+            + ".forEach(function(ev){window.addEventListener(ev,function(e){"
+            + "e.stopImmediatePropagation();},true);"
+            + "document.addEventListener(ev,function(e){"
+            + "e.stopImmediatePropagation();},true);});"
+            // 2. report state to Android
+            + "function state(){try{"
+            + "var playing=document.body.classList.contains('has-player')"
+            + "&&!document.body.classList.contains('paused');"
+            + "var t='',a='';"
+            + "if(navigator.mediaSession&&navigator.mediaSession.metadata){"
+            + "t=navigator.mediaSession.metadata.title||'';"
+            + "a=navigator.mediaSession.metadata.artist||'';}"
+            + "var hasPlayer=document.body.classList.contains('has-player');"
+            + "if(window.RichMusic&&RichMusic.onPlaybackState)"
+            + "RichMusic.onPlaybackState(t,a,playing,hasPlayer);"
+            + "}catch(e){}}"
+            + "setInterval(state,1000);state();"
+            // 3. transport commands from the notification
+            + "window.__rmTransport=function(cmd){try{"
+            + "var id=cmd==='next'?'mini-next':cmd==='prev'?'mini-prev':'mini-play';"
+            + "var b=document.getElementById(id);if(b)b.click();"
+            + "}catch(e){}};"
+            + "})();";
+
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private PendingDownload pendingDownload;
+    private boolean serviceRunning = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -88,6 +138,9 @@ public class MainActivity extends AppCompatActivity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
+        // Bridge for background-playback state reporting.
+        webView.addJavascriptInterface(new PlaybackBridge(), "RichMusic");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -110,6 +163,7 @@ public class MainActivity extends AppCompatActivity {
                 swipeRefresh.setRefreshing(false);
                 if (isAppUrl(Uri.parse(url))) {
                     view.evaluateJavascript(TOUCH_FIX_JS, null);
+                    view.evaluateJavascript(BACKGROUND_JS, null);
                 }
             }
         });
@@ -151,6 +205,66 @@ public class MainActivity extends AppCompatActivity {
         }
 
         requestNotificationPermissionIfNeeded();
+        handleTransportIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleTransportIntent(intent);
+    }
+
+    /** Notification / lock-screen button taps click the matching web button. */
+    private void handleTransportIntent(Intent intent) {
+        if (intent == null || !PlaybackService.ACTION_TRANSPORT.equals(intent.getAction())) {
+            return;
+        }
+        String command = intent.getStringExtra(PlaybackService.EXTRA_COMMAND);
+        if (command == null || webView == null) {
+            return;
+        }
+        String js = "if(window.__rmTransport)window.__rmTransport('" + command + "');";
+        webView.evaluateJavascript(js, null);
+    }
+
+    /** Called from JS (any thread) with the current web-player state. */
+    private void onPlaybackStateChanged(String title, String artist,
+                                        boolean playing, boolean hasPlayer) {
+        if (!hasPlayer) {
+            stopPlaybackService();
+            return;
+        }
+        Intent intent = new Intent(this, PlaybackService.class)
+                .setAction(PlaybackService.ACTION_UPDATE)
+                .putExtra(PlaybackService.EXTRA_TITLE, title)
+                .putExtra(PlaybackService.EXTRA_ARTIST, artist)
+                .putExtra(PlaybackService.EXTRA_PLAYING, playing);
+        ContextCompat.startForegroundService(this, intent);
+        serviceRunning = true;
+    }
+
+    private void stopPlaybackService() {
+        if (!serviceRunning) {
+            return;
+        }
+        serviceRunning = false;
+        Intent intent = new Intent(this, PlaybackService.class)
+                .setAction(PlaybackService.ACTION_STOP);
+        try {
+            startService(intent);
+        } catch (Exception ignored) {
+            // Starting a service to stop it can throw in the background; ignore.
+        }
+    }
+
+    /** JS → Android bridge. Methods run on a binder thread, so hop to the UI thread. */
+    private final class PlaybackBridge {
+        @JavascriptInterface
+        public void onPlaybackState(String title, String artist,
+                                    boolean playing, boolean hasPlayer) {
+            runOnUiThread(() -> onPlaybackStateChanged(title, artist, playing, hasPlayer));
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -238,6 +352,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopPlaybackService();
         if (webView != null) {
             webView.destroy();
         }
