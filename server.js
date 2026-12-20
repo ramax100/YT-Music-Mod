@@ -1,4 +1,4 @@
-/* Rich Music - backend proxy for YouTube Music InnerTube API + LRCLIB lyrics */
+/* Rich Music - backend proxy for YouTube Music Rich Music API + LRCLIB lyrics */
 const express = require('express');
 const path = require('path');
 
